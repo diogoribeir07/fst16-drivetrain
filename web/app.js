@@ -44,6 +44,7 @@
   let activeXlsxSheet = {};
   let activePptxSlide = {};
   let timelineSelectedVer = {};
+  let timelineCompareVer = {};
   let timelineFilterMode = "all";
   let timelinePendingSaves = false;
   let gdtShowDrawingSplit = false;
@@ -2427,6 +2428,7 @@
           formatImageSrc,
           parseImagePaths,
           selectedVer: timelineSelectedVer[partName] || evalRow.Version,
+          compareVer: timelineCompareVer[partName] || "__AUTO__",
           filterMode: timelineFilterMode,
           pendingSaves: timelinePendingSaves,
           isEditor: isEditor()
@@ -2437,6 +2439,7 @@
       <div class="tab-pane ${activePartTab === "tabDocs" ? "active" : ""}" id="tabDocs">
         ${window.DTHub ? window.DTHub.renderPartDocsPanel(partName, {
           docsManifest,
+          isOemPart: (evalRow.Subassembly || "") === "Other",
           activeDocId,
           setActiveDocId: (id) => { activeDocId = id; },
           activeXlsxSheet,
@@ -2784,6 +2787,33 @@
       });
     }
 
+    const hydrateTabDocsAndGdt = () => {
+      if (!window.DTHub) return;
+      const isOemPart = (evalRow.Subassembly || "") === "Other";
+      const partDocs = docsManifest.filter((d) => d.part === partName || (isOemPart && d.part === "OEM"));
+      const selPartDoc = partDocs.find((d) => d.id === activeDocId) || partDocs[0] || null;
+      if (selPartDoc && activePartTab === "tabDocs") {
+        window.DTHub.attachActiveDocViewerListeners(selPartDoc, {
+          docsManifest,
+          setActiveDocId: (id) => { activeDocId = id; },
+          refresh: () => renderPartView(partName),
+          showToast
+        });
+      }
+      if (gdtShowDrawingSplit && activePartTab === "tabTolerances") {
+        const partPdfs = docsManifest.filter((d) => d.ext === "pdf" && (d.part === partName || (isOemPart && d.part === "OEM")));
+        const pdfCont = document.getElementById("gdtSplitPdfContainer");
+        if (partPdfs.length && pdfCont) {
+          window.DTHub.ensureDocBlobUrl(partPdfs[0]).then((blobInfo) => {
+            const srcUrl = blobInfo ? `${blobInfo.url}#view=FitH` : `../${partPdfs[0].rel_path}#view=FitH`;
+            pdfCont.innerHTML = `<iframe src="${srcUrl}" class="pdf-viewer-frame" title="${escapeHtml(partPdfs[0].title)}"></iframe>`;
+          }).catch((e) => {
+            pdfCont.innerHTML = `<div style="padding: 1rem; color: var(--delta-red);">Could not decrypt PDF: ${escapeHtml(e.message)}</div>`;
+          });
+        }
+      }
+    };
+
     // Attach Tab Navigation strictly to main-tabs-header
     elContentArea.querySelectorAll(".main-tabs-header .tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2794,6 +2824,7 @@
         activePartTab = targetId;
         const targetPane = document.getElementById(targetId);
         if (targetPane) targetPane.classList.add("active");
+        hydrateTabDocsAndGdt();
       });
     });
 
@@ -2823,22 +2854,11 @@
         showToast
       });
 
-      const partDocs = docsManifest.filter((d) => d.part === partName || (partName === "OEM" && d.part === "OEM"));
-      const selPartDoc = partDocs.find((d) => d.id === activeDocId) || partDocs[0] || null;
-      if (selPartDoc && activePartTab === "tabDocs") {
-        window.DTHub.attachActiveDocViewerListeners(selPartDoc, {
-          docsManifest,
-          setActiveDocId: (id) => { activeDocId = id; },
-          refresh: () => renderPartView(partName),
-          showToast
-        });
-      }
-
       const fileInpDoc = document.getElementById(`fileInpDocDrop_${partName}`);
       if (fileInpDoc) {
         fileInpDoc.onchange = async (e) => {
           if (e.target.files && e.target.files.length) {
-            await window.DTHub.ingestUploadedDocFiles(e.target.files, partName, {
+            await window.DTHub.ingestUploadedDocFiles(e.target.files, (evalRow.Subassembly || "") === "Other" ? "OEM" : partName, {
               docsManifest,
               setActiveDocId: (id) => { activeDocId = id; },
               refresh: () => { buildSidebar(); renderPartView(partName); },
@@ -2857,18 +2877,7 @@
         };
       }
 
-      if (gdtShowDrawingSplit && activePartTab === "tabTolerances") {
-        const partPdfs = docsManifest.filter((d) => d.ext === "pdf" && d.part === partName);
-        const pdfCont = document.getElementById("gdtSplitPdfContainer");
-        if (partPdfs.length && pdfCont) {
-          window.DTHub.ensureDocBlobUrl(partPdfs[0]).then((blobInfo) => {
-            const srcUrl = blobInfo ? `${blobInfo.url}#view=FitH` : `../${partPdfs[0].rel_path}#view=FitH`;
-            pdfCont.innerHTML = `<iframe src="${srcUrl}" class="pdf-viewer-frame" title="${escapeHtml(partPdfs[0].title)}"></iframe>`;
-          }).catch((e) => {
-            pdfCont.innerHTML = `<div style="padding: 1rem; color: var(--delta-red);">Could not decrypt PDF: ${escapeHtml(e.message)}</div>`;
-          });
-        }
-      }
+      hydrateTabDocsAndGdt();
     }
   }
 
@@ -4801,6 +4810,11 @@
 
   window.selectTimelineVersion = function (partName, ver) {
     timelineSelectedVer[partName] = ver;
+    renderPartView(partName);
+  };
+
+  window.setTimelineCompareVer = function (partName, ver) {
+    timelineCompareVer[partName] = ver;
     renderPartView(partName);
   };
 

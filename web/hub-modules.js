@@ -400,7 +400,7 @@
   }
 
   function renderTimelineWorkbench(ctx) {
-    const { partName, iters, feaCfg, formatVersion, formatImageSrc, parseImagePaths, selectedVer, filterMode, pendingSaves, isEditor } = ctx;
+    const { partName, iters, feaCfg, formatVersion, formatImageSrc, parseImagePaths, selectedVer, compareVer, filterMode, pendingSaves, isEditor } = ctx;
     if (!iters.length) return `<div class="inline-tab-card">No iterations found.</div>`;
 
     const curVer = selectedVer && iters.some((p) => String(p.Version) === String(selectedVer))
@@ -409,7 +409,10 @@
 
     const evalIdx = iters.findIndex((p) => String(p.Version) === String(curVer));
     const evalRow = iters[evalIdx] || iters[iters.length - 1];
-    const prevRow = evalIdx > 0 ? iters[evalIdx - 1] : null;
+    const autoPrevRow = evalIdx > 0 ? iters[evalIdx - 1] : null;
+    const prevRow = (compareVer && compareVer !== "__AUTO__")
+      ? (iters.find((p) => String(p.Version) === String(compareVer)) || autoPrevRow)
+      : autoPrevRow;
     const baseRow = iters.find((p) => String(p.Version) === "FST15") || iters[0];
 
     const parsed = parseStructuredIterDesc(evalRow.Description, evalRow.Version);
@@ -489,14 +492,18 @@
 
         <!-- Col 2: Visual Inspector v_{N-1} vs v_N -->
         <div class="workbench-panel">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap; gap: 0.4rem;">
-            <strong style="font-size: 0.92rem;">Side Inspector: ${prevRow ? formatVersion(prevRow.Version) : "Start"} &rarr; ${formatVersion(evalRow.Version)}</strong>
-            ${isEditor ? `
-              <div style="display: flex; gap: 0.25rem;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.6rem; flex-wrap: wrap; gap: 0.4rem;">
+            <strong style="font-size: 0.9rem;">Side Inspector: ${prevRow ? formatVersion(prevRow.Version) : "Start"} &rarr; ${formatVersion(evalRow.Version)}</strong>
+            <div style="display: flex; gap: 0.3rem; align-items: center;">
+              <select class="form-input" style="width: auto; max-width: 145px; padding: 2px 6px; font-size: 0.74rem;" onchange="window.setTimelineCompareVer('${esc(partName)}', this.value)" title="Compare Reference">
+                <option value="__AUTO__" ${!compareVer || compareVer === "__AUTO__" ? "selected" : ""}>Auto (Prev)</option>
+                ${iters.map((it) => `<option value="${esc(it.Version)}" ${String(compareVer) === String(it.Version) ? "selected" : ""}>vs ${formatVersion(it.Version)}</option>`).join("")}
+              </select>
+              ${isEditor ? `
                 <button type="button" class="btn-action" style="padding: 2px 7px; font-size: 0.75rem;" onclick="window.moveTimelineIter('${esc(partName)}', ${evalIdx}, -1)" title="Move Earlier">&uarr;</button>
                 <button type="button" class="btn-action" style="padding: 2px 7px; font-size: 0.75rem;" onclick="window.moveTimelineIter('${esc(partName)}', ${evalIdx}, 1)" title="Move Later">&darr;</button>
-              </div>
-            ` : ""}
+              ` : ""}
+            </div>
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.65rem; margin-bottom: 0.85rem;">
             ${[
@@ -991,7 +998,8 @@
   }
 
   function renderPartDocsPanel(partName, ctx) {
-    const partDocs = (ctx.docsManifest || []).filter((d) => d.part === partName || (partName === "OEM" && d.part === "OEM"));
+    const isOemPart = Boolean(ctx.isOemPart || partName === "OEM");
+    const partDocs = (ctx.docsManifest || []).filter((d) => d.part === partName || (isOemPart && d.part === "OEM"));
     const selectedDoc = partDocs.find((d) => d.id === ctx.activeDocId) || partDocs[0] || null;
     if (selectedDoc) ctx.setActiveDocId(selectedDoc.id);
 
