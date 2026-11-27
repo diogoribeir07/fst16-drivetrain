@@ -1,0 +1,7 @@
+{
+  "attachmentFolderPath": "./attachments",
+  "newLinkFormat": "relative",
+  "useMarkdownLinks": false,
+  "strictLineBreaks": false,
+  "showLineNumber": true
+}

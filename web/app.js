@@ -12,8 +12,9 @@
   let assembliesData = [];
   let requirementsData = [];
   let trashData = [];
+  let docsManifest = [];
 
-  let currentView = "assembly"; // 'assembly', 'requirements', 'trash', or part name (e.g. 'UP_01')
+  let currentView = "assembly"; // 'assembly', 'requirements', 'changelog', 'docs', 'trash', or part name (e.g. 'UP_01')
   let currentPartName = null;
   let selectedEvalVersion = null;
   let selectedRefVersion = null;
@@ -33,6 +34,19 @@
   let feaFlipShowRef = false;
   let hasUnsavedChanges = false;
   let newIterDraft = { part: null, weight: "", desc: "", specs: "", stiff: {} };
+
+  // Post-design Hub State
+  let isVaultEncryptedRemote = false;
+  let docsPartFilter = "ALL";
+  let docsCatFilter = "ALL";
+  let docsSearchQuery = "";
+  let activeDocId = null;
+  let activeXlsxSheet = {};
+  let activePptxSlide = {};
+  let timelineSelectedVer = {};
+  let timelineFilterMode = "all";
+  let timelinePendingSaves = false;
+  let gdtShowDrawingSplit = false;
 
   // DOM Elements
   const elSidebarNav = document.getElementById("sidebarNav");
@@ -1026,22 +1040,39 @@
     processUrlHashToken();
     updateRoleIndicator();
 
+    const safeAuxFetch = (p) => window.DTCloud.fetchFile(p).catch((err) => {
+      if (err && err.code && err.code.startsWith("VAULT_")) throw err;
+      return { data: [] };
+    });
+
     try {
-      const [resParts, resAss, resReq, resTrash] = await Promise.all([
+      const [resParts, resAss, resReq, resTrash, resDocs] = await Promise.all([
         window.DTCloud.fetchFile("data/parts.json"),
-        window.DTCloud.fetchFile("data/assemblies.json").catch(() => ({ data: [] })),
-        window.DTCloud.fetchFile("data/requirements.json").catch(() => ({ data: [] })),
-        window.DTCloud.fetchFile("data/trash.json").catch(() => ({ data: [] }))
+        safeAuxFetch("data/assemblies.json"),
+        safeAuxFetch("data/requirements.json"),
+        safeAuxFetch("data/trash.json"),
+        safeAuxFetch("data/docs_manifest.json")
       ]);
 
       partsData = resParts.data || [];
       assembliesData = resAss.data || [];
       requirementsData = resReq.data || [];
       trashData = resTrash.data || [];
+      docsManifest = Array.isArray(resDocs.data) ? resDocs.data : [];
+      isVaultEncryptedRemote = Boolean(resParts.encrypted);
 
       buildSidebar();
       renderCurrentView();
     } catch (err) {
+      if (err && err.code && err.code.startsWith("VAULT_") && window.DTHub) {
+        window.DTHub.renderVaultLockScreen(
+          elSidebarNav,
+          elContentArea,
+          err.code === "VAULT_INVALID_PASSWORD",
+          () => init()
+        );
+        return;
+      }
       console.error("Data load error:", err);
       elContentArea.innerHTML = `
         <div style="padding: 2rem; background: var(--bg-card); border-radius: var(--radius-md); border: 1px solid var(--border-color);">
@@ -1093,6 +1124,10 @@
 
     let html = `
       <div class="sidebar-section">
+        <button type="button" class="sidebar-search-btn" onclick="window.openGlobalSearch()">
+          <span>Search Portal</span>
+          <span class="kbd-shortcut">Ctrl+K</span>
+        </button>
         <div class="section-label">General</div>
         <div class="nav-item ${currentView === "assembly" ? "active" : ""}" data-view="assembly">
           <span>Wheel Assembly</span>
@@ -1105,6 +1140,10 @@
         <div class="nav-item ${currentView === "changelog" ? "active" : ""}" data-view="changelog">
           <span>ChangeLog</span>
           <span class="tag">Timeline</span>
+        </div>
+        <div class="nav-item ${currentView === "docs" ? "active" : ""}" data-view="docs">
+          <span>Docs Hub</span>
+          <span class="tag">${docsManifest.length}</span>
         </div>
         <div class="nav-item" id="btnExportExcel">
           <span>Export Excel</span>
@@ -1276,6 +1315,9 @@
     } else if (currentView === "changelog") {
       currentPartName = null;
       renderChangelogView();
+    } else if (currentView === "docs") {
+      currentPartName = null;
+      renderDocsHubPage();
     } else if (currentView === "trash") {
       currentPartName = null;
       renderTrashView();
@@ -1924,7 +1966,7 @@
                     </div>
 
                     <div class="changelog-desc">
-                      ${p.Description ? escapeHtml(p.Description).replace(/\n/g, "<br>") : '<span class="text-dim">No description provided.</span>'}
+                      ${window.DTHub ? window.DTHub.renderStructuredDescriptionHtml(p.Description, p.Version) : (p.Description ? escapeHtml(p.Description).replace(/\n/g, "<br>") : '<span class="text-dim">No description provided.</span>')}
                     </div>
 
                     ${p.Justification ? `
@@ -2208,8 +2250,10 @@
 
       <div class="main-tabs-header tabs-header">
         <button class="tab-btn ${activePartTab === "tabOverview" ? "active" : ""}" data-tab="tabOverview">Overview</button>
+        <button class="tab-btn ${activePartTab === "tabTimeline" ? "active" : ""}" data-tab="tabTimeline">Timeline Workbench</button>
+        <button class="tab-btn ${activePartTab === "tabDocs" ? "active" : ""}" data-tab="tabDocs">Docs &amp; Files</button>
         <button class="tab-btn ${activePartTab === "tabJustification" ? "active" : ""}" data-tab="tabJustification">Justification</button>
-        <button class="tab-btn ${activePartTab === "tabTolerances" ? "active" : ""}" data-tab="tabTolerances">Tolerances</button>
+        <button class="tab-btn ${activePartTab === "tabTolerances" ? "active" : ""}" data-tab="tabTolerances">2D &amp; GD&amp;T</button>
         <button class="tab-btn ${activePartTab === "tabNewIter" ? "active" : ""}" data-tab="tabNewIter">New Iteration</button>
         <button class="tab-btn ${activePartTab === "tabEdit" ? "active" : ""}" data-tab="tabEdit">Edit</button>
         <button class="tab-btn ${activePartTab === "tabSchematic" ? "active" : ""}" data-tab="tabSchematic">Schematic</button>
@@ -2291,7 +2335,7 @@
           <div class="inline-tab-card">
             <h4 style="margin-bottom: 0.35rem; color: var(--text-muted);">Baseline: ${formatVersion(refRow.Version)}</h4>
             <div style="font-size: 0.8rem; color: var(--text-dim); margin-bottom: 0.75rem;">Weight: ${refWeight.toFixed(1)} g | Date: ${refRow.Date || "—"}</div>
-            <p style="font-size: 0.88rem; margin-bottom: 0.75rem; white-space: pre-wrap;">${escapeHtml(refRow.Description || "No description recorded.")}</p>
+            <div style="font-size: 0.88rem; margin-bottom: 0.75rem;">${window.DTHub ? window.DTHub.renderStructuredDescriptionHtml(refRow.Description, refRow.Version) : escapeHtml(refRow.Description || "No description recorded.")}</div>
             <h5 style="font-size: 0.85rem; margin-bottom: 0.35rem;">Specifications</h5>
             <div class="card-table-wrapper" style="margin-bottom: 0.75rem;">
               <table class="styled-table"><tbody>${renderSpecsRows(refRow.Specifications)}</tbody></table>
@@ -2301,7 +2345,7 @@
           <div class="inline-tab-card">
             <h4 style="margin-bottom: 0.35rem; color: var(--accent-red);">Evaluated: ${formatVersion(evalRow.Version)}</h4>
             <div style="font-size: 0.8rem; color: var(--text-dim); margin-bottom: 0.75rem;">Weight: ${evalWeight.toFixed(1)} g | Date: ${evalRow.Date || "—"}</div>
-            <p style="font-size: 0.88rem; margin-bottom: 0.75rem; white-space: pre-wrap;">${escapeHtml(evalRow.Description || "No description recorded.")}</p>
+            <div style="font-size: 0.88rem; margin-bottom: 0.75rem;">${window.DTHub ? window.DTHub.renderStructuredDescriptionHtml(evalRow.Description, evalRow.Version) : escapeHtml(evalRow.Description || "No description recorded.")}</div>
             <h5 style="font-size: 0.85rem; margin-bottom: 0.35rem;">Specifications</h5>
             <div class="card-table-wrapper" style="margin-bottom: 0.75rem;">
               <table class="styled-table"><tbody>${renderSpecsRows(evalRow.Specifications)}</tbody></table>
@@ -2373,6 +2417,35 @@
         ` : ""}
       </div>
 
+      <!-- Tab: Timeline Workbench -->
+      <div class="tab-pane ${activePartTab === "tabTimeline" ? "active" : ""}" id="tabTimeline">
+        ${window.DTHub ? window.DTHub.renderTimelineWorkbench({
+          partName,
+          iters,
+          feaCfg,
+          formatVersion,
+          formatImageSrc,
+          parseImagePaths,
+          selectedVer: timelineSelectedVer[partName] || evalRow.Version,
+          filterMode: timelineFilterMode,
+          pendingSaves: timelinePendingSaves,
+          isEditor: isEditor()
+        }) : ""}
+      </div>
+
+      <!-- Tab: Docs & Files -->
+      <div class="tab-pane ${activePartTab === "tabDocs" ? "active" : ""}" id="tabDocs">
+        ${window.DTHub ? window.DTHub.renderPartDocsPanel(partName, {
+          docsManifest,
+          activeDocId,
+          setActiveDocId: (id) => { activeDocId = id; },
+          activeXlsxSheet,
+          activePptxSlide,
+          renderMarkdown,
+          isEditor: isEditor()
+        }) : ""}
+      </div>
+
       <!-- Tab: Justification -->
       <div class="tab-pane ${activePartTab === "tabJustification" ? "active" : ""}" id="tabJustification">
         <div class="inline-tab-card">
@@ -2398,39 +2471,22 @@
         </div>
       </div>
 
-      <!-- Tab: Tolerances -->
+      <!-- Tab: Tolerances / 2D Drawings & GD&T -->
       <div class="tab-pane ${activePartTab === "tabTolerances" ? "active" : ""}" id="tabTolerances">
+        ${window.DTHub ? window.DTHub.renderGdtWorkspace(partName, evalRow, {
+          docsManifest,
+          showDrawingSplit: gdtShowDrawingSplit,
+          isEditor: isEditor()
+        }) : `
         <div class="inline-tab-card">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.75rem;">
             <label class="checkbox-label">
               <input type="checkbox" id="cbIncludeTol" ${hasTol ? "checked" : ""}>
               Include Tolerances
             </label>
-            <div style="display: flex; gap: 0.5rem;">
-              ${isEditor() ? `
-              <button class="btn-action" id="btnEditTol" style="display: ${hasTol ? "inline-block" : "none"};" onclick="window.openTolerancesModal('${partName}')">Edit Tolerances</button>
-              <button class="btn-primary" id="btnSaveTolInline">Save Tolerances</button>
-              ` : ""}
-            </div>
-          </div>
-          <div id="tolTableContainer" style="display: ${hasTol ? "block" : "none"};">
-            <div class="card-table-wrapper">
-              <table class="styled-table">
-                <thead>
-                  <tr>
-                    <th>Interface</th>
-                    <th>Nominal (mm)</th>
-                    <th>Fit / Tolerance</th>
-                    <th>Roughness / Notes</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${renderTolRows(evalRow["Tolerancing Data"])}
-                </tbody>
-              </table>
-            </div>
           </div>
         </div>
+        `}
       </div>
 
       <!-- Tab: New Iteration -->
@@ -2747,6 +2803,73 @@
     window.updateLiveFormTelemetry(partName, "new");
     window.updateLiveFormTelemetry(partName, "edit");
     window.markUnsaved(hasUnsavedChanges);
+
+    // Attach Timeline Workbench, Docs Hub & 2D GD&T Split PDF Listeners
+    if (window.DTHub) {
+      window.DTHub.attachTimelineListeners({
+        partName,
+        iters,
+        selectedVer: timelineSelectedVer[partName] || evalRow.Version,
+        getPartsData: () => partsData,
+        onStageChange: () => { timelinePendingSaves = true; },
+        onSelectVer: (ver) => { timelineSelectedVer[partName] = ver; renderPartView(partName); },
+        onCommitCloud: async (msg) => {
+          await window.DTCloud.commitFile("data/parts.json", partsData, msg);
+          timelinePendingSaves = false;
+          showToast("Timeline committed to Cloud!");
+          buildSidebar();
+          renderPartView(partName);
+        },
+        showToast
+      });
+
+      const partDocs = docsManifest.filter((d) => d.part === partName || (partName === "OEM" && d.part === "OEM"));
+      const selPartDoc = partDocs.find((d) => d.id === activeDocId) || partDocs[0] || null;
+      if (selPartDoc && activePartTab === "tabDocs") {
+        window.DTHub.attachActiveDocViewerListeners(selPartDoc, {
+          docsManifest,
+          setActiveDocId: (id) => { activeDocId = id; },
+          refresh: () => renderPartView(partName),
+          showToast
+        });
+      }
+
+      const fileInpDoc = document.getElementById(`fileInpDocDrop_${partName}`);
+      if (fileInpDoc) {
+        fileInpDoc.onchange = async (e) => {
+          if (e.target.files && e.target.files.length) {
+            await window.DTHub.ingestUploadedDocFiles(e.target.files, partName, {
+              docsManifest,
+              setActiveDocId: (id) => { activeDocId = id; },
+              refresh: () => { buildSidebar(); renderPartView(partName); },
+              showToast
+            });
+            fileInpDoc.value = "";
+          }
+        };
+      }
+
+      const btnToggleGdtPdf = document.getElementById("btnToggleGdtPdf");
+      if (btnToggleGdtPdf) {
+        btnToggleGdtPdf.onclick = () => {
+          gdtShowDrawingSplit = !gdtShowDrawingSplit;
+          renderPartView(partName);
+        };
+      }
+
+      if (gdtShowDrawingSplit && activePartTab === "tabTolerances") {
+        const partPdfs = docsManifest.filter((d) => d.ext === "pdf" && d.part === partName);
+        const pdfCont = document.getElementById("gdtSplitPdfContainer");
+        if (partPdfs.length && pdfCont) {
+          window.DTHub.ensureDocBlobUrl(partPdfs[0]).then((blobInfo) => {
+            const srcUrl = blobInfo ? `${blobInfo.url}#view=FitH` : `../${partPdfs[0].rel_path}#view=FitH`;
+            pdfCont.innerHTML = `<iframe src="${srcUrl}" class="pdf-viewer-frame" title="${escapeHtml(partPdfs[0].title)}"></iframe>`;
+          }).catch((e) => {
+            pdfCont.innerHTML = `<div style="padding: 1rem; color: var(--delta-red);">Could not decrypt PDF: ${escapeHtml(e.message)}</div>`;
+          });
+        }
+      }
+    }
   }
 
   function renderSideSchematic(row) {
@@ -3101,7 +3224,7 @@
 
   // Global paste listener for Instant Zero-Popup Ctrl+V (Routes to CAD Schematics or FEA OCR)
   window.addEventListener("paste", async (e) => {
-    if (!currentView || currentView === "assembly" || currentView === "requirements" || currentView === "changelog" || currentView === "trash") {
+    if (!currentView || currentView === "assembly" || currentView === "requirements" || currentView === "changelog" || currentView === "docs" || currentView === "trash") {
       return;
     }
     if (!isEditor()) return;
@@ -3597,11 +3720,12 @@
   // Cloud Settings Modal
   function openCloudSettingsModal() {
     const cfg = window.DTCloud.getConfig();
+    const vaultHtml = window.DTHub ? window.DTHub.renderVaultSettingsSection(isVaultEncryptedRemote) : "";
     elModalContainer.innerHTML = `
       <div class="modal-overlay open" id="modalCloud">
-        <div class="modal-box">
+        <div class="modal-box modal-lg">
           <div class="modal-header">
-            <h2 class="modal-title">Cloud Settings</h2>
+            <h2 class="modal-title">Cloud Settings &amp; Security Vault</h2>
             <button class="modal-close-btn" onclick="window.closeModal()">x</button>
           </div>
           <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 1rem;">
@@ -3619,6 +3743,7 @@
             <label for="inputBranch">Branch</label>
             <input type="text" id="inputBranch" class="form-input" value="${cfg.branch || "main"}">
           </div>
+          ${vaultHtml}
           <div style="display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 1.5rem;">
             <button class="btn-secondary" onclick="window.closeModal()">Cancel</button>
             <button class="btn-primary" id="btnSaveCloudCfg">Save Settings</button>
@@ -3632,10 +3757,55 @@
       const rep = document.getElementById("inputRepo").value.trim();
       const br = document.getElementById("inputBranch").value.trim();
       window.DTCloud.saveConfig(tok, rep, br);
+      const vp = document.getElementById("inputVaultPass")?.value?.trim();
+      const rem = document.getElementById("cbRememberVaultPass")?.checked !== false;
+      if (vp !== undefined && vp !== "") {
+        window.DTCloud.setVaultPassword(vp, rem);
+      }
       window.closeModal();
-      alert("Settings saved successfully.");
+      showToast("Settings saved successfully.");
       init();
     };
+
+    const btnEncrypt = document.getElementById("btnEncryptRemoteVault");
+    if (btnEncrypt && window.DTHub) {
+      btnEncrypt.onclick = async () => {
+        const tok = document.getElementById("inputToken").value.trim();
+        const rep = document.getElementById("inputRepo").value.trim();
+        const br = document.getElementById("inputBranch").value.trim();
+        window.DTCloud.saveConfig(tok, rep, br);
+
+        const vp = document.getElementById("inputVaultPass")?.value?.trim();
+        const rem = document.getElementById("cbRememberVaultPass")?.checked !== false;
+        const stEl = document.getElementById("vaultActionStatus");
+        btnEncrypt.disabled = true;
+        try {
+          await window.DTHub.encryptAllRemoteData({
+            getPartsData: () => partsData,
+            getAssembliesData: () => assembliesData,
+            getRequirementsData: () => requirementsData,
+            getTrashData: () => trashData,
+            getDocsManifest: () => docsManifest
+          }, vp, rem, stEl);
+          isVaultEncryptedRemote = true;
+          if (stEl) stEl.innerHTML = `<span style="color: var(--delta-green);">Success! Remote database &amp; docs encrypted with AES-256-GCM.</span>`;
+          showToast("Remote Vault Encrypted!");
+        } catch (err) {
+          if (stEl) stEl.innerHTML = `<span style="color: var(--delta-red);">${escapeHtml(err.message)}</span>`;
+        } finally {
+          btnEncrypt.disabled = false;
+        }
+      };
+    }
+
+    const btnLock = document.getElementById("btnLockVaultSession");
+    if (btnLock) {
+      btnLock.onclick = () => {
+        window.DTCloud.setVaultPassword("", false);
+        window.closeModal();
+        init();
+      };
+    }
   }
 
   // Modal Closer
@@ -4042,26 +4212,40 @@
   };
 
   function renderTolModalContent(partName, tolRecords) {
-    let rowsHtml = tolRecords.map((r, idx) => `
+    let rowsHtml = tolRecords.map((r, idx) => {
+      const nom = r["Nominal (mm)"] || "";
+      const fit = r["Fit / Tolerance"] || "";
+      const isoLim = window.DTHub ? window.DTHub.computeIsoFitInfo(nom, fit) : "—";
+      return `
       <tr>
-        <td><input type="text" class="form-input" value="${r["Interface / Feature"] || ""}" id="tolFeat_${idx}"></td>
-        <td><input type="text" class="form-input" value="${r["Nominal (mm)"] || ""}" id="tolNom_${idx}"></td>
-        <td><input type="text" class="form-input" value="${r["Fit / Tolerance"] || ""}" id="tolFit_${idx}"></td>
-        <td><input type="text" class="form-input" value="${r["Roughness / Notes"] || ""}" id="tolNotes_${idx}"></td>
+        <td><input type="text" class="form-input" value="${escapeHtml(r["Interface / Feature"] || "")}" id="tolFeat_${idx}"></td>
+        <td><input type="text" class="form-input" value="${escapeHtml(nom)}" id="tolNom_${idx}"></td>
+        <td><input type="text" class="form-input" value="${escapeHtml(fit)}" id="tolFit_${idx}"></td>
+        <td class="mono" style="font-size: 0.76rem; color: #93c5fd;">${escapeHtml(isoLim)}</td>
+        <td><input type="text" class="form-input" value="${escapeHtml(r["Roughness / Notes"] || "")}" id="tolNotes_${idx}"></td>
         <td><button class="btn-action danger" onclick="window.removeTolRow('${partName}', ${idx})">Remove</button></td>
       </tr>
-    `).join("");
+    `;
+    }).join("");
 
     elModalContainer.innerHTML = `
       <div class="modal-overlay open">
         <div class="modal-box modal-xl">
           <div class="modal-header">
-            <h2 class="modal-title">Edit Tolerances</h2>
+            <h2 class="modal-title">Edit 2D &amp; GD&amp;T Specifications</h2>
             <button class="modal-close-btn" onclick="window.closeModal()">x</button>
           </div>
-          <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 1rem;">
-            Manufacturing GD&T specifications for ${partName}. Changes sync across all iterations.
+          <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 0.75rem;">
+            Manufacturing GD&amp;T specifications for ${partName}. Changes sync across all iterations.
           </p>
+          <div style="display: flex; gap: 0.45rem; flex-wrap: wrap; margin-bottom: 1rem;">
+            <span style="font-size: 0.78rem; color: var(--text-dim); align-self: center; font-weight: 700;">FST Presets:</span>
+            <button type="button" class="btn-action" onclick="window.applyTolPreset('${partName}', 'bearing')">+ Bearing 61815 / 61816</button>
+            <button type="button" class="btn-action" onclick="window.applyTolPreset('${partName}', 'oring')">+ O-Ring Groove (Parker)</button>
+            <button type="button" class="btn-action" onclick="window.applyTolPreset('${partName}', 'helicoil')">+ Helicoil Al 7075-T6</button>
+            <button type="button" class="btn-action" onclick="window.applyTolPreset('${partName}', 'datum')">+ Datum &amp; Runout &le;0.01</button>
+            <button type="button" class="btn-action" onclick="window.applyTolPreset('${partName}', 'seal')">+ Oil Seal H8</button>
+          </div>
           <div class="card-table-wrapper" style="margin-bottom: 1rem;">
             <table class="styled-table">
               <thead>
@@ -4069,12 +4253,13 @@
                   <th>Interface</th>
                   <th>Nominal (mm)</th>
                   <th>Fit / Tolerance</th>
+                  <th>ISO 286 <span style="text-transform: none;">(&mu;m)</span></th>
                   <th>Roughness / Notes</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody id="tolTableBody">
-                ${rowsHtml || `<tr><td colspan="5" style="text-align: center; color: var(--text-dim);">No tolerances defined. Click Add Row below.</td></tr>`}
+                ${rowsHtml || `<tr><td colspan="6" style="text-align: center; color: var(--text-dim);">No tolerances defined. Click a Preset or Add Row below.</td></tr>`}
               </tbody>
             </table>
           </div>
@@ -4550,6 +4735,272 @@
 
     window.updateLiveAssemblyMass();
   }
+
+  // -------------------------------------------------------------
+  // Post-Design Hub Controllers & Bridges
+  // -------------------------------------------------------------
+  function renderDocsHubPage() {
+    if (!window.DTHub) return;
+    const ctx = {
+      docsManifest,
+      partFilter: docsPartFilter,
+      catFilter: docsCatFilter,
+      searchQuery: docsSearchQuery,
+      activeDocId,
+      setActiveDocId: (id) => { activeDocId = id; },
+      activeXlsxSheet,
+      activePptxSlide,
+      renderMarkdown,
+      isEditor: isEditor(),
+      refresh: () => { buildSidebar(); renderDocsHubPage(); },
+      showToast
+    };
+    elContentArea.innerHTML = window.DTHub.renderDocsHubView(ctx);
+
+    const docsSearchInp = document.getElementById("docsHubSearchInput");
+    if (docsSearchInp) {
+      docsSearchInp.oninput = (e) => {
+        docsSearchQuery = e.target.value;
+        renderDocsHubPage();
+        const freshInp = document.getElementById("docsHubSearchInput");
+        if (freshInp) {
+          freshInp.focus();
+          freshInp.selectionStart = freshInp.selectionEnd = freshInp.value.length;
+        }
+      };
+    }
+
+    const fileInpGlobal = document.getElementById("fileInpHubDropGlobal");
+    if (fileInpGlobal) {
+      fileInpGlobal.onchange = async (e) => {
+        if (e.target.files && e.target.files.length) {
+          await window.DTHub.ingestUploadedDocFiles(e.target.files, docsPartFilter, ctx);
+          fileInpGlobal.value = "";
+        }
+      };
+    }
+
+    const dropZone = document.getElementById("docsGlobalDropzone");
+    if (dropZone) {
+      dropZone.ondragover = (e) => { e.preventDefault(); dropZone.classList.add("active-zone"); };
+      dropZone.ondragleave = () => dropZone.classList.remove("active-zone");
+      dropZone.ondrop = async (e) => {
+        e.preventDefault();
+        dropZone.classList.remove("active-zone");
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+          await window.DTHub.ingestUploadedDocFiles(e.dataTransfer.files, docsPartFilter, ctx);
+        }
+      };
+    }
+
+    const selectedDoc = docsManifest.find((d) => d.id === activeDocId) || null;
+    if (selectedDoc) {
+      window.DTHub.attachActiveDocViewerListeners(selectedDoc, ctx);
+    }
+  }
+
+  window.selectTimelineVersion = function (partName, ver) {
+    timelineSelectedVer[partName] = ver;
+    renderPartView(partName);
+  };
+
+  window.setTimelineFilter = function (mode) {
+    timelineFilterMode = mode;
+    if (currentView && currentView !== "assembly" && currentView !== "requirements" && currentView !== "changelog" && currentView !== "docs" && currentView !== "trash") {
+      renderPartView(currentView);
+    }
+  };
+
+  window.moveTimelineIter = function (partName, localIdx, dir) {
+    const indices = [];
+    partsData.forEach((p, gi) => {
+      if (p["Part Name"] === partName) indices.push(gi);
+    });
+    const targetLocal = localIdx + dir;
+    if (localIdx < 0 || targetLocal < 0 || targetLocal >= indices.length) return;
+    const giA = indices[localIdx];
+    const giB = indices[targetLocal];
+    const tmp = partsData[giA];
+    partsData[giA] = partsData[giB];
+    partsData[giB] = tmp;
+    timelinePendingSaves = true;
+    renderPartView(partName);
+  };
+
+  window.selectHubDoc = function (docId) {
+    activeDocId = docId;
+    if (currentView === "docs") renderDocsHubPage();
+    else renderPartView(currentView);
+  };
+
+  window.setDocsPartFilter = function (pName) {
+    docsPartFilter = pName;
+    activeDocId = null;
+    renderDocsHubPage();
+  };
+
+  window.setDocsCatFilter = function (cat) {
+    docsCatFilter = cat;
+    activeDocId = null;
+    renderDocsHubPage();
+  };
+
+  window.selectXlsxSheet = function (docId, sheetName) {
+    activeXlsxSheet[docId] = sheetName;
+    if (currentView === "docs") renderDocsHubPage();
+    else renderPartView(currentView);
+  };
+
+  window.selectPptxSlide = function (docId, slideIdx) {
+    activePptxSlide[docId] = slideIdx;
+    if (currentView === "docs") renderDocsHubPage();
+    else renderPartView(currentView);
+  };
+
+  window.openHubDocById = function (docId) {
+    activeDocId = docId;
+    currentView = "docs";
+    docsPartFilter = "ALL";
+    docsCatFilter = "ALL";
+    buildSidebar();
+    renderDocsHubPage();
+  };
+
+  window.openObsidianWikiLink = function (target) {
+    const clean = String(target || "").replace(/\.md$/i, "").toLowerCase();
+    const hit = docsManifest.find((d) => {
+      const rp = String(d.rel_path || "").replace(/\.md$/i, "").toLowerCase();
+      const fn = String(d.filename || "").replace(/\.md$/i, "").toLowerCase();
+      return rp.endsWith(clean) || fn === clean || rp.includes(clean);
+    });
+    if (hit) {
+      window.openHubDocById(hit.id);
+    } else {
+      showToast(`WikiLink target '${target}' not found in Docs Hub.`);
+    }
+  };
+
+  window.openNewMdModal = function (defaultPart) {
+    if (!isEditor()) return;
+    const partChoices = Array.from(new Set(partsData.map((p) => p["Part Name"]))).sort();
+    elModalContainer.innerHTML = `
+      <div class="modal-overlay open">
+        <div class="modal-box">
+          <div class="modal-header">
+            <h2 class="modal-title">New Obsidian Note (.md)</h2>
+            <button class="modal-close-btn" onclick="window.closeModal()">x</button>
+          </div>
+          <div class="form-group">
+            <label for="newMdPart">Target Component</label>
+            <select id="newMdPart" class="form-input">
+              <option value="ALL">General</option>
+              <option value="OEM">OEM (Bearings &amp; Seals)</option>
+              ${partChoices.map((pn) => `<option value="${escapeHtml(pn)}" ${pn === defaultPart ? "selected" : ""}>${escapeHtml(pn)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="newMdName">Filename (.md)</label>
+            <input type="text" id="newMdName" class="form-input" placeholder="e.g. UP_01_Bolt_Sizing.md">
+          </div>
+          <div class="form-group">
+            <label for="newMdContent">Initial Markdown Content</label>
+            <textarea id="newMdContent" class="form-textarea" rows="5"># Engineering Note\n\n## Calculations &amp; Rationale\n</textarea>
+          </div>
+          <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+            <button type="button" class="btn-secondary" onclick="window.closeModal()">Cancel</button>
+            <button type="button" class="btn-primary" id="btnCreateMdNote">Create &amp; Commit</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById("btnCreateMdNote").onclick = async () => {
+      const part = document.getElementById("newMdPart").value;
+      let fname = document.getElementById("newMdName").value.trim() || "Engineering_Note.md";
+      if (!fname.toLowerCase().endsWith(".md")) fname += ".md";
+      const content = document.getElementById("newMdContent").value;
+      const sub = part.startsWith("UP_") ? "UP" : (part.startsWith("HB_") ? "HB" : (part === "OEM" ? "Other" : "General"));
+      const folder = sub === "UP" ? `01_Upright_Assembly/${part}` : (sub === "HB" ? `02_Hub_Assembly/${part}` : (sub === "Other" ? "03_OEM_Bearings_Seals_Fasteners" : "00_General"));
+      const docId = `${part}__${fname}`.replace(/[^a-zA-Z0-9._-]+/g, "_");
+      const entry = {
+        id: docId,
+        title: fname.replace(/\.md$/i, "").replace(/_/g, " "),
+        filename: fname,
+        part,
+        subassembly: sub,
+        category: "Obsidian Notes (.md)",
+        ext: "md",
+        rel_path: `docs/${folder}/${fname}`,
+        updated_at: new Date().toISOString().replace("T", " ").slice(0, 19),
+        size_kb: Number((new Blob([content]).size / 1024).toFixed(2)),
+        md_content: content,
+        pptx_slides: null,
+        xlsx_preview: null,
+        pdf_pages: null,
+        blob_path: null
+      };
+      const idx = docsManifest.findIndex((d) => d.id === docId);
+      if (idx >= 0) docsManifest[idx] = entry;
+      else docsManifest.push(entry);
+
+      try {
+        await window.DTCloud.commitFile("data/docs_manifest.json", docsManifest, `Add Obsidian note ${fname}`);
+        activeDocId = docId;
+        window.closeModal();
+        buildSidebar();
+        if (currentView === "docs") renderDocsHubPage();
+        else renderPartView(currentView);
+        showToast(`Created ${fname}`);
+      } catch (e) {
+        alert("Error creating note: " + e.message);
+      }
+    };
+  };
+
+  window.toggleGdtAuditItem = function (partName, itemId, checked) {
+    try {
+      const key = `fst16_2d_audit_${partName}`;
+      const st = JSON.parse(localStorage.getItem(key) || "{}");
+      st[itemId] = checked;
+      localStorage.setItem(key, JSON.stringify(st));
+    } catch (e) {}
+  };
+
+  window.applyTolPreset = function (partName, presetKey) {
+    if (!window.DTHub) return;
+    const currentTols = getCurrentModalTols();
+    const added = window.DTHub.getGdtPresetRows(presetKey, partName);
+    renderTolModalContent(partName, [...currentTols, ...added]);
+  };
+
+  window.openGlobalSearch = function () {
+    if (!window.DTHub) return;
+    window.DTHub.openGlobalSearchModal(elModalContainer, {
+      partsData,
+      docsManifest,
+      requirementsData,
+      openDoc: (docId) => window.openHubDocById(docId),
+      openPartVersion: (partName, ver) => {
+        currentView = partName;
+        selectedEvalVersion = ver;
+        activePartTab = "tabOverview";
+        buildSidebar();
+        renderCurrentView();
+      },
+      openRequirements: () => {
+        currentView = "requirements";
+        buildSidebar();
+        renderCurrentView();
+      }
+    });
+  };
+
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      window.openGlobalSearch();
+    }
+  });
 
   // Global Navigation Shortcut
   window.navigateToPart = function (partName) {

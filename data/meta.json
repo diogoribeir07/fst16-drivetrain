@@ -1,5 +1,6 @@
 {
-  "last_sync": "2026-10-25 00:09:33",
+  "last_sync": "2026-11-27 09:56:44",
   "source": "sync_cloud.py export",
-  "version": "1.0.0"
+  "encrypted": false,
+  "version": "2.0.0"
 }

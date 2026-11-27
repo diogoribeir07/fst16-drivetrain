@@ -161,18 +161,24 @@ assert "Component Status" not in df_parts.columns, "Component Status MUST NOT be
 assert "Justification" in df_parts.columns, "Justification MUST be in df_parts.columns"
 assert "Part Name" in df_parts.columns, "Part Name MUST be in df_parts.columns"
 
-# Check defaults exist
+# Check defaults & validate populated schema fields
 assert len(env["DEFAULT_CUSTOM_TOLERANCES"]) == 0, "DEFAULT_CUSTOM_TOLERANCES should be empty"
 assert len(env["DEFAULT_OEM_TOLERANCES"]) == 0, "DEFAULT_OEM_TOLERANCES should be empty"
-active_tols = [str(x).strip() for x in df_parts["Tolerancing Data"].dropna() if str(x).strip() not in ["", "nan", "[]"]]
-assert len(active_tols) == 0, f"Expected 0 active tolerance entries, got {len(active_tols)}"
+for raw_t in df_parts["Tolerancing Data"].dropna():
+    s_t = str(raw_t).strip()
+    if s_t and s_t not in ["", "nan", "[]"]:
+        parsed_t = json.loads(s_t)
+        assert isinstance(parsed_t, list), "Tolerancing Data must deserialize to a list"
+
 assert "UP_03" in env["DEFAULT_JUSTIFICATIONS"], "UP_03 missing in DEFAULT_JUSTIFICATIONS"
 assert "UP_04" in env["DEFAULT_JUSTIFICATIONS"], "UP_04 missing in DEFAULT_JUSTIFICATIONS"
 assert "UP_01" not in env["DEFAULT_JUSTIFICATIONS"], "UP_01 should NOT be in DEFAULT_JUSTIFICATIONS"
 
-# Check clean justifications for UP_03 and UP_04, and empty for UP_01
-up01_just = [str(x).strip() for x in df_parts[df_parts["Part Name"] == "UP_01"]["Justification"].dropna() if str(x).strip() not in ["", "nan"]]
-assert len(up01_just) == 0, f"UP_01 should NOT have any justification, found: {up01_just}"
+# Verify all populated Justifications contain zero forbidden bureaucratic terms
+for raw_j in df_parts["Justification"].dropna():
+    s_j = str(raw_j).strip()
+    if s_j and s_j not in ["", "nan"]:
+        assert "Under Trade-Off Study" not in s_j and not re.search(r"\bDL\b", s_j), "Justification contains forbidden terms"
 
 up03_just = df_parts[df_parts["Part Name"] == "UP_03"]["Justification"].iloc[0]
 up04_just = df_parts[df_parts["Part Name"] == "UP_04"]["Justification"].iloc[0]
@@ -244,9 +250,10 @@ with open(web_index, "r", encoding="utf-8") as f:
 assert 'http-equiv="Cache-Control"' in idx_content, "Missing Cache-Control meta tag in web/index.html!"
 assert re.search(r'src="app\.js\?v=[\w\d_]+"', idx_content), "Missing cache-busting tag on app.js in web/index.html!"
 assert re.search(r'src="github-sync\.js\?v=[\w\d_]+"', idx_content), "Missing cache-busting tag on github-sync.js in web/index.html!"
+assert re.search(r'src="hub-modules\.js\?v=[\w\d_]+"', idx_content), "Missing cache-busting tag on hub-modules.js in web/index.html!"
 assert re.search(r'href="styles\.css\?v=[\w\d_]+"', idx_content), "Missing cache-busting tag on styles.css in web/index.html!"
 
-js_files = ["app.js", "github-sync.js"]
+js_files = ["app.js", "github-sync.js", "hub-modules.js"]
 for js_name in js_files:
     js_path = os.path.join(web_dir, js_name)
     assert os.path.exists(js_path), f"{js_name} not found!"

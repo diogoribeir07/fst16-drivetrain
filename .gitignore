@@ -19,3 +19,13 @@ tools/
 Token Git.txt
 *token*.txt
 scratch/
+
+# Local-only master Excel workbooks, local backups, native vault files, and vault secret (never expose publicly on GitHub)
+FST16_*.xlsx
+data/*.xlsx
+.vault_pass
+backup_local/
+docs/**/*.md
+docs/**/*.xlsx
+docs/**/*.pptx
+docs/**/*.pdf

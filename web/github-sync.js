@@ -57,6 +57,130 @@
     return Boolean(cfg.token && cfg.repo);
   }
 
+  // Hardware-accelerated AES-256-GCM Security Vault (Web Crypto API)
+  const VAULT_PASS_KEY = "fst16_vault_pass";
+  const VAULT_SALT_KEY = "fst16_vault_salt";
+  const keyCache = new Map();
+
+  function getVaultPassword() {
+    return (sessionStorage.getItem(VAULT_PASS_KEY) || localStorage.getItem(VAULT_PASS_KEY) || "").trim();
+  }
+
+  function setVaultPassword(pass, remember = true) {
+    const clean = (pass || "").trim();
+    keyCache.clear();
+    if (!clean) {
+      sessionStorage.removeItem(VAULT_PASS_KEY);
+      localStorage.removeItem(VAULT_PASS_KEY);
+      sessionStorage.removeItem(VAULT_SALT_KEY);
+      return;
+    }
+    sessionStorage.setItem(VAULT_PASS_KEY, clean);
+    if (remember) {
+      localStorage.setItem(VAULT_PASS_KEY, clean);
+    } else {
+      localStorage.removeItem(VAULT_PASS_KEY);
+    }
+  }
+
+  function hasVaultPassword() {
+    return Boolean(getVaultPassword());
+  }
+
+  function bytesToB64(bytes) {
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.byteLength; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function b64ToBytes(b64) {
+    const bin = atob(b64.replace(/\s/g, ""));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+
+  async function deriveAesKey(password, saltBytes, saltB64) {
+    const cacheKey = `${password}::${saltB64}`;
+    if (keyCache.has(cacheKey)) {
+      return keyCache.get(cacheKey);
+    }
+    const enc = new TextEncoder();
+    const baseKey = await crypto.subtle.importKey(
+      "raw",
+      enc.encode(password),
+      "PBKDF2",
+      false,
+      ["deriveKey"]
+    );
+    const aesKey = await crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: saltBytes, iterations: 100000, hash: "SHA-256" },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt", "decrypt"]
+    );
+    keyCache.set(cacheKey, aesKey);
+    return aesKey;
+  }
+
+  function getOrCreateVaultSaltB64(forceNew = false) {
+    if (!forceNew) {
+      const existing = sessionStorage.getItem(VAULT_SALT_KEY);
+      if (existing) return existing;
+    }
+    const fresh = bytesToB64(crypto.getRandomValues(new Uint8Array(16)));
+    sessionStorage.setItem(VAULT_SALT_KEY, fresh);
+    return fresh;
+  }
+
+  async function encryptJsonEnvelope(dataObj, explicitPass, explicitSaltB64) {
+    const pass = (explicitPass !== undefined ? explicitPass : getVaultPassword()).trim();
+    if (!pass) return dataObj;
+    const saltB64 = explicitSaltB64 || getOrCreateVaultSaltB64(false);
+    const salt = b64ToBytes(saltB64);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveAesKey(pass, salt, saltB64);
+    const plainBytes = new TextEncoder().encode(JSON.stringify(dataObj));
+    const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, key, plainBytes);
+    return {
+      __fst16_enc__: true,
+      v: 1,
+      salt: saltB64,
+      iv: bytesToB64(iv),
+      ct: bytesToB64(new Uint8Array(ctBuf))
+    };
+  }
+
+  async function decryptJsonEnvelope(envObj, explicitPass) {
+    if (!envObj || envObj.__fst16_enc__ !== true) return envObj;
+    const pass = (explicitPass !== undefined ? explicitPass : getVaultPassword()).trim();
+    if (!pass) {
+      const err = new Error("VAULT_LOCKED");
+      err.code = "VAULT_LOCKED";
+      throw err;
+    }
+    try {
+      const saltBytes = b64ToBytes(envObj.salt);
+      const ivBytes = b64ToBytes(envObj.iv);
+      const ctBytes = b64ToBytes(envObj.ct);
+      sessionStorage.setItem(VAULT_SALT_KEY, envObj.salt);
+      const key = await deriveAesKey(pass, saltBytes, envObj.salt);
+      const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: ivBytes }, key, ctBytes);
+      const plainStr = new TextDecoder().decode(plainBuf);
+      return JSON.parse(plainStr);
+    } catch (e) {
+      const err = new Error("VAULT_INVALID_PASSWORD");
+      err.code = "VAULT_INVALID_PASSWORD";
+      throw err;
+    }
+  }
+
   function utf8ToBase64(str) {
     const bytes = new TextEncoder().encode(str);
     let binary = "";
@@ -92,10 +216,15 @@
         });
         if (res.ok) {
           const json = await res.json();
-          const content = base64ToUtf8(json.content);
-          return { data: JSON.parse(content), sha: json.sha };
+          if (json && json.content) {
+            const content = base64ToUtf8(json.content);
+            const parsed = JSON.parse(content);
+            const decrypted = await decryptJsonEnvelope(parsed);
+            return { data: decrypted, sha: json.sha, encrypted: Boolean(parsed && parsed.__fst16_enc__) };
+          }
         }
       } catch (err) {
+        if (err && err.code && err.code.startsWith("VAULT_")) throw err;
         console.warn(`GitHub API fetch failed for ${cleanPath}, falling back to static path:`, err);
       }
     }
@@ -106,8 +235,9 @@
     if (!staticRes.ok) {
       throw new Error(`Failed to load ${fallbackUrl} (Status: ${staticRes.status})`);
     }
-    const data = await staticRes.json();
-    return { data, sha: null };
+    const rawJson = await staticRes.json();
+    const decrypted = await decryptJsonEnvelope(rawJson);
+    return { data: decrypted, sha: null, encrypted: Boolean(rawJson && rawJson.__fst16_enc__) };
   }
 
   async function commitFile(path, dataObject, commitMessage, retryCount = 0) {
@@ -149,8 +279,9 @@
       console.warn(`Could not fetch sha for ${cleanPath}:`, e);
     }
 
-    // 2. Put file
-    const contentStr = JSON.stringify(dataObject, null, 2);
+    // 2. Put file (encrypt transparently when Security Vault is active)
+    const payloadToSave = hasVaultPassword() ? await encryptJsonEnvelope(dataObject) : dataObject;
+    const contentStr = JSON.stringify(payloadToSave, null, 2);
     const contentB64 = utf8ToBase64(contentStr);
 
     const bodyPayload = {
@@ -286,11 +417,13 @@
       const baseTreeSha = commitData.tree.sha;
 
       let completed = 0;
+      const batchSaltB64 = hasVaultPassword() ? getOrCreateVaultSaltB64(false) : null;
       const treeItems = await Promise.all(fileEntries.map(async (entry) => {
         const cleanPath = entry.path.startsWith("/") ? entry.path.slice(1) : entry.path;
         let contentB64 = "";
         if (entry.json !== undefined) {
-          contentB64 = utf8ToBase64(JSON.stringify(entry.json, null, 2));
+          const payloadObj = hasVaultPassword() ? await encryptJsonEnvelope(entry.json, undefined, batchSaltB64) : entry.json;
+          contentB64 = utf8ToBase64(JSON.stringify(payloadObj, null, 2));
         } else if (entry.base64) {
           const raw = entry.base64.includes(",") ? entry.base64.split(",")[1] : entry.base64;
           contentB64 = raw.replace(/\s/g, "");
@@ -361,6 +494,12 @@
     saveConfig,
     clearToken,
     isConfigured,
+    getVaultPassword,
+    setVaultPassword,
+    hasVaultPassword,
+    encryptJsonEnvelope,
+    decryptJsonEnvelope,
+    getOrCreateVaultSaltB64,
     fetchFile,
     commitFile,
     commitBinaryFile,
